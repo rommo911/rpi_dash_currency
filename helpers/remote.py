@@ -31,6 +31,9 @@ SOURCE_FILE = os.path.join(APP_DIR, "source.json")
 SNAPSHOTS = {"manual": os.path.join(APP_DIR, "data.local.json"), "url": os.path.join(APP_DIR, "data.remote.json")}
 SCHEMA = 1
 POLL_SECONDS = 60
+# Filled in once when a screen has no URL. Set per install in .env, never in this (public) code.
+# Read here, not in config.py: OTA updates must not depend on that file.
+DEFAULT_URL = os.environ.get("DEFAULT_SERVER_URL", "").strip()
 RETRY_SECONDS = 15  # while the last fetch failed, try again sooner
 FAIL_DOT_SECONDS = 60  # show the kiosk's red dot once fetches have been failing this long
 MAX_PAYLOAD_BYTES = 256 * 1024
@@ -49,7 +52,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def get_source():
-    src = {"mode": "manual", "url": "", "token": "", "insecure": False, "version": 0, "last_sync": 0, "last_status": "", "fail_since": 0}
+    src = {"mode": "manual", "url": "", "token": "", "insecure": False, "version": 0, "last_sync": 0, "last_status": "", "fail_since": 0,
+           "allow_control": True, "name": "", "applied_revision": 0, "control_error": "", "default_applied": False}
     try:
         with open(SOURCE_FILE, encoding="utf-8") as f:
             src.update(json.load(f))
@@ -77,6 +81,22 @@ def client_id():
         return src["client_id"]
 
 
+def display_name():
+    """The name set from the server, else the hostname. The system hostname is never changed."""
+    return get_source()["name"] or socket.gethostname()
+
+
+def apply_default_url():
+    """Once per install: a screen with no URL gets the default one. Clearing it later sticks."""
+    with _lock:
+        src = get_source()
+        if DEFAULT_URL and not src["default_applied"]:  # not marked done until there is one to apply
+            if not src["url"]:
+                src.update(url=DEFAULT_URL, token="")  # a token saved for some other server stays off this one
+            src["default_applied"] = True
+            save_source(src)
+
+
 def check_url(url, insecure):
     """Error string, or None if acceptable. https only unless insecure is on."""
     p = urlparse(url)
@@ -87,17 +107,19 @@ def check_url(url, insecure):
     return None
 
 
-def _get(url, max_bytes, insecure, token="", identify=False):
+def _get(url, max_bytes, insecure, token="", identify=False, extra=None):
     # Secure: normal certificate verification (Let's Encrypt or any trusted CA).
     # Insecure: no verification at all (self-signed certs, plain http).
     ctx = ssl._create_unverified_context() if insecure else ssl.create_default_context()
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect)
-    headers = {"User-Agent": "currency-dashboard"}
+    headers = {"User-Agent": "currency-dashboard", **(extra or {})}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if identify:
         headers["X-Client-Id"] = client_id()
-        headers["X-Client-Name"] = socket.gethostname()
+        # HTTP headers are latin-1 only: a name in another script falls back to the hostname.
+        name = display_name()
+        headers["X-Client-Name"] = name if name.isascii() else socket.gethostname()
         headers["X-Client-Version"] = APP_VERSION_STRING
         headers["X-Client-IP"] = get_lan_ip()  # informational: the server also sees the connection address
     with opener.open(urllib.request.Request(url, headers=headers), timeout=8) as resp:
@@ -267,7 +289,8 @@ def switch_mode(new_mode):
             shutil.copyfile(DATA_FILE, SNAPSHOTS[old_mode] + ".tmp")
             os.replace(SNAPSHOTS[old_mode] + ".tmp", SNAPSHOTS[old_mode])
         snap = SNAPSHOTS[new_mode]
-        if os.path.isfile(snap):
+        # Going to manual keeps what is on screen: the last online prices become the local ones.
+        if new_mode == "url" and os.path.isfile(snap):
             lang = load_data()["settings"].get("admin_language")
             with open(snap, encoding="utf-8") as f:
                 restored = json.load(f)
@@ -313,6 +336,71 @@ def sync(force=False, apply=True, src=None):
         return err is None, msg
 
 
+def control_url(src):
+    """Where to ask for settings, or None: only over verified HTTPS, next to the payload URL."""
+    url = src["url"]
+    if src["insecure"] or urlparse(url).scheme != "https" or not url.endswith("/api/payload"):
+        return None
+    return url[:-len("payload")] + "screen-config"
+
+
+def check_in():
+    """Fetch and apply what the admin queued on the server. Quiet when there is nothing (or no such server)."""
+    with _lock:
+        client_id()
+        src = get_source()
+        url = control_url(src) if src["allow_control"] else None
+        if not url:
+            return
+        state = {"X-Screen-Mode": src["mode"], "X-Config-Revision": str(src["applied_revision"]),
+                 # A fixed text: the details (network errors about addresses the server chose) stay on the screen.
+                 "X-Config-Error": "not applied, see the screen's admin page" if src["control_error"] else ""}
+        try:
+            cfg = json.loads(_get(url, 4096, False, src["token"], identify=True, extra=state))
+            rev = cfg["revision"]
+            if cfg.get("schema") != SCHEMA or not isinstance(rev, int) or rev == src["applied_revision"]:
+                return
+        except Exception:  # noqa: BLE001 - 404 (old server, not approved), network, bad reply: all silent
+            return
+        error = _apply_control(src, cfg)
+        src = get_source()  # _apply_control may have switched mode or synced
+        src["control_error"] = " ".join(error.split())[:200]  # it travels back in an HTTP header
+        if not error:
+            src["applied_revision"] = rev
+        save_source(src)
+
+
+def _apply_control(src, cfg):
+    """All or nothing. Returns "" or why it was not applied."""
+    mode, url, token, name = (cfg.get(k) for k in ("mode", "url", "token", "name"))
+    if mode not in (None, "manual", "url") or any(v is not None and (not isinstance(v, str) or len(v) > 300)
+                                                  for v in (url, token, name)):
+        return "bad settings from server"
+    new_url = url or src["url"]
+    if token is None:  # keep ours, but never carry it to a different server
+        token = src["token"] if urlparse(new_url).netloc == urlparse(src["url"]).netloc else ""
+    if any(not 33 <= ord(c) < 127 for c in token):
+        return "bad token from server"
+    changed = new_url != src["url"] or token != src["token"]
+    if changed:
+        if urlparse(new_url).scheme != "https" or not new_url.endswith("/api/payload"):
+            return "new URL must be https and end in /api/payload"
+        _, err = fetch_payload(new_url, token, False)
+        if err:
+            return err
+    if mode:
+        switch_mode(mode)
+    saved = get_source()
+    if name is not None:
+        saved["name"] = clean_text(name, 40) or ""
+    if changed:
+        saved.update(url=new_url, token=token, version=0)
+    save_source(saved)
+    if saved["mode"] == "url" and (changed or mode):
+        sync(force=True)
+    return ""
+
+
 def sync_failing():
     """True when URL mode has been failing to fetch for FAIL_DOT_SECONDS or more."""
     src = get_source()
@@ -325,6 +413,10 @@ def _loop():
         time.sleep(delay)
         delay = POLL_SECONDS
         try:
+            check_in()  # also in manual mode
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             src = get_source()
             if src["mode"] == "url" and src["url"]:
                 ok, _ = sync()
@@ -335,4 +427,5 @@ def _loop():
 
 
 def start_poller():
+    apply_default_url()
     threading.Thread(target=_loop, daemon=True).start()

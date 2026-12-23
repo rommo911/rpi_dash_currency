@@ -1,10 +1,8 @@
 """Public routes: the kiosk dashboard and its polling API. No auth."""
-import socket
-
 from flask import jsonify, render_template
 
 from core import app
-from helpers.remote import sync_failing
+from helpers.remote import display_name, sync_failing
 from helpers.storage import MAX_ROW_CURRENCIES, effective_rows, get_lan_ip, load_data
 from helpers.version import APP_VERSION_STRING
 
@@ -35,7 +33,7 @@ def api_data():
         "fx_scan": data["settings"]["fx_scan"],
         "fx_flash": data["settings"]["fx_flash"],
         "fx_glow": data["settings"]["fx_glow"],
-        "hostname": socket.gethostname(),
+        "hostname": display_name(),
         "ip": get_lan_ip(),
         "app_version": APP_VERSION_STRING,
         "sync_failing": sync_failing(),

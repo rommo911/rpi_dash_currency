@@ -12,7 +12,7 @@ from config import (
 from core import app
 from helpers.flags import fetch_suggested_flag, save_uploaded_flag, delete_flag_file
 from helpers.security import check_csrf, csrf_token, require_admin_auth
-from helpers.remote import get_source
+from helpers.remote import control_url, get_source
 from helpers.storage import (
     LAYOUTS, MATRIX_MIN_ROWS, MAX_ROW_CURRENCIES, MIN_ROW_CURRENCIES, ROWS, ensure_min_matrix_rows,
     find_currency, find_matrix_currency, load_data, norm_matrix, rows_to_matrix, save_data,
@@ -37,7 +37,7 @@ def admin_page():
         min_row=MIN_ROW_CURRENCIES,
         max_row=MAX_ROW_CURRENCIES,
         settings=data["settings"],
-        source=get_source(),
+        source=(source := get_source()), controllable=bool(control_url(source)),
         lang=lang,
         t=t,
         msg=request.args.get("msg"),

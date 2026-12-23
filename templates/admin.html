@@ -41,6 +41,9 @@
       <input type="password" name="token" data-url-only {% if source.mode != 'url' %}disabled{% endif %} autocomplete="off" placeholder="{{ t.source_token_saved_ph if source.token else t.source_token_ph }}" maxlength="300" style="width:100%;margin-bottom:10px;">
       {% if source.token %}<label class="chk"><input type="checkbox" name="clear_token" data-url-only {% if source.mode != 'url' %}disabled{% endif %}> {{ t.source_token_clear }}</label>{% endif %}
       <label class="chk"><input type="checkbox" name="insecure" data-url-only {% if source.mode != 'url' %}disabled{% endif %} {% if source.insecure %}checked{% endif %}> {{ t.source_insecure }}</label>
+      <label class="chk"><input type="checkbox" name="allow_control" {% if source.allow_control %}checked{% endif %}> {{ t.source_allow_control }}</label>
+      {% if source.allow_control and not controllable %}<p class="sub">{{ t.source_control_https }}</p>{% endif %}
+      {% if source.allow_control and source.control_error %}<p class="sub">{{ t.source_control_failed }}: {{ source.control_error }}</p>{% endif %}
       {% if source.mode == 'url' %}<p class="sub">{{ t.source_version }}: {{ source.version }} · {{ t.source_status }}: {{ source.last_status or '-' }}</p>{% endif %}
       <button type="submit" name="action" value="save" class="save">{{ t.source_save }}</button>
       <button type="submit" name="action" value="test" class="save" data-url-only {% if source.mode != 'url' %}disabled{% endif %}>{{ t.source_test }}</button>

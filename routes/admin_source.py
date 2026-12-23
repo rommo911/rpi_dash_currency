@@ -31,6 +31,7 @@ def admin_source():
         return _back(True, t["source_switched"])
     saved = remote.get_source()
     cand = dict(saved)
+    cand["allow_control"] = "allow_control" in request.form  # usable in both modes
     if mode == "manual":
         # The URL/token/insecure/Test/Fetch controls are disabled in manual
         # mode (so not submitted): keep the saved remote settings untouched.
@@ -61,7 +62,8 @@ def _finish(mode, cand, action, t):
     with remote._lock:
         remote.switch_mode(mode)  # restores that mode's last known data
         src = remote.get_source()
-        src.update(url=cand["url"], token=cand["token"], insecure=cand["insecure"])
+        src.update(url=cand["url"], token=cand["token"], insecure=cand["insecure"],
+                   allow_control=cand["allow_control"])
         remote.save_source(src)
         if mode == "url":
             ok, msg = remote.sync(force=(action == "fetch"))

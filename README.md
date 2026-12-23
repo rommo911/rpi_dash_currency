@@ -75,3 +75,9 @@ authentication. Set a strong `ADMIN_PASSWORD` and don't expose it to the interne
 
 See [NOTES.md](NOTES.md) for the detailed provisioning steps, HTTPS,
 updates, logging, headless boards and the Armbian checklist.
+
+## Server control
+
+A screen with no source URL takes `DEFAULT_SERVER_URL` from `.env` once (nothing is built in); its mode is not changed. Restart the service after editing `.env`. With **Allow server control** on (default; admin, Data source), it checks in about once a minute, in manual mode too, over verified HTTPS only. Nothing changes until the server's admin approves the screen. Untick the box to stop the check-ins.
+
+Switching from URL to manual keeps the prices and theme currently shown; they become the local ones.
